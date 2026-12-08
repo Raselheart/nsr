@@ -1,0 +1,79 @@
+import { ethers } from 'ethers';
+import { loadConfig } from './config.js';
+import { BawAdapter } from './baw/adapter.js';
+import { Chain, mintIface, routerIface } from './chain.js';
+import { fmtBnb, fmtUsd } from './util.js';
+
+// npm run check — baw, contracts, current cost. Degrades gracefully in
+// Bengali without secrets; never prints the bot token.
+const cfg = loadConfig();
+let failures = 0;
+const ok = (m) => console.log(`✅ ${m}`);
+const bad = (m) => { failures++; console.log(`❌ ${m}`); };
+const info = (m) => console.log(`ℹ️ ${m}`);
+
+console.log(`প্রজেক্ট: ${cfg.project.name} (${cfg.project.symbol})`);
+console.log(`চেইন: ${cfg.project.chainId}`);
+console.log(`মিন্ট কন্ট্রাক্ট (.env): ${cfg.project.mintContract}`);
+console.log(`টোকেন কন্ট্রাক্ট (.env): ${cfg.project.tokenContract || '(খালি — token() থেকে পড়া হবে)'}`);
+console.log(`রাউটার (.env): ${cfg.project.router}`);
+console.log(`শেয়ার/কাজ: ${cfg.project.sharesPerJob}`);
+console.log(`DRY_RUN: ${cfg.dryRun ? 'চালু' : 'বন্ধ (লাইভ)'}`);
+if (cfg.botToken) ok('TELEGRAM_BOT_TOKEN সেট আছে (মান দেখানো হচ্ছে না)');
+else info('TELEGRAM_BOT_TOKEN সেট নেই — বোট চালাতে .env/Secret-এ বসান');
+if (cfg.referrerAddress) ok(`REFERRER_ADDRESS: ${cfg.referrerAddress}`);
+else info('REFERRER_ADDRESS সেট নেই — /ownerwallet দিয়ে মালিকের ওয়ালেট লগইন করুন');
+
+const baw = new BawAdapter(cfg);
+try {
+  const dir = baw.ownerDir();
+  const status = await baw.status(dir);
+  ok(`baw CLI চলছে (মালিকের ওয়ালেট অবস্থা: ${status})`);
+} catch (e) {
+  bad(`baw CLI চলছে না: ${e.message} — npm install করেছেন কিনা দেখুন`);
+}
+
+const chain = new Chain(cfg);
+try {
+  const v = await chain.verifyContracts();
+  ok(`token() = ${v.token}`);
+  ok(`pair() = ${v.pair}`);
+  ok(`wbnb() = ${v.wbnb}`);
+  ok(`registrar() = ${v.registrar}`);
+  ok(`রাউটার factory = ${v.factory}, WETH = WBNB`);
+  // Interface / selector verification for a possibly-changed contract.
+  const mintSel = mintIface.getFunction('mintWithBnb').selector;
+  const swapSel = routerIface.getFunction('swapExactTokensForETHSupportingFeeOnTransferTokens').selector;
+  info(`mintWithBnb selector: ${mintSel} (প্রত্যাশিত 0xe38fd349)`);
+  info(`swapExactTokensForETHSupportingFeeOnTransferTokens selector: ${swapSel} (প্রত্যাশিত 0x791ac947)`);
+  info(`InviteRebate topic: ${mintIface.getEvent('InviteRebate').topicHash}`);
+  const [paused, opened, totalMinted, name, symbol] = await Promise.all([
+    chain.mint.paused(), chain.mint.opened(), chain.mint.totalMinted(),
+    chain.token.name().catch(() => '?'), chain.token.symbol().catch(() => '?'),
+  ]);
+  info(`টোকেন: ${name} (${symbol})`);
+  if (paused) bad('মিন্ট paused আছে'); else ok('মিন্ট paused নয়');
+  if (!opened) bad('পুল খোলেনি — রেফারেল রিবেট পাওয়া যাবে না'); else ok('পুল খোলা আছে');
+  info(`মোট মিন্ট হয়েছে: ${totalMinted} শেয়ার`);
+  const est = await chain.estimate(cfg.project.sharesPerJob);
+  info(`বর্তমান মিন্ট খরচ (${cfg.project.sharesPerJob} শেয়ার): ${fmtBnb(est.costBnb)} BNB (~$${fmtUsd(est.costUsd)})`);
+  info(`আনুমানিক বিক্রি ফেরত: ${fmtBnb(est.sellBnb)} BNB`);
+  info(`আনুমানিক নেট খরচ: $${fmtUsd(est.netUsd)} (সীমা $${fmtUsd(cfg.maxNetCostUsd)})`);
+  info(`BNB দাম: $${fmtUsd(est.bnbPriceUsd)}`);
+  if (est.netUsd >= cfg.maxNetCostUsd) {
+    info('⚠️ এখন নেট খরচ সীমার সমান/বেশি — বোট কাজ চালাবে না, ব্যবহারকারীকে আবার চেষ্টা করতে বলবে।');
+  }
+  if (cfg.referrerAddress && !ethers.isAddress(cfg.referrerAddress)) {
+    bad('REFERRER_ADDRESS সঠিক BSC ঠিকানা নয়। এটি হতে হবে Binance Agentic Wallet-এর ঠিকানা (.ai Agent IDসহ), এক্সচেঞ্জ ডিপোজিট ঠিকানা নয়।');
+  } else if (cfg.referrerAddress && ethers.isAddress(cfg.referrerAddress)) {
+    const ref = await chain.agentInfo(cfg.referrerAddress);
+    if (ref.hasAgent) ok(`রেফারারের .ai Agent ID আছে: ${ref.handle}`);
+    else bad('রেফারারের .ai Agent ID নেই — InviteRebate পাওয়া যাবে না। REFERRER_ADDRESS হতে হবে Binance Agentic Wallet-এর BSC ঠিকানা, এক্সচেঞ্জ/স্পট ডিপোজিট ঠিকানা নয়। /ownerwallet দিয়ে লগইন করলে এটি নিজে থেকেই সেট হয়।');
+  }
+} catch (e) {
+  bad(`কন্ট্রাক্ট যাচাই ব্যর্থ: ${e.message}`);
+  info('নতুন কন্ট্রাক্টের mintWithBnb(uint256,address,uint256) payable ও InviteRebate ইভেন্ট একই না হলে কোড বদলাতে হবে।');
+}
+
+console.log(failures ? `\nশেষ: ${failures}টি সমস্যা আছে।` : '\nশেষ: সব ঠিক আছে।');
+process.exit(failures ? 1 : 0);

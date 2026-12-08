@@ -1,0 +1,25 @@
+{
+  "name": "aic-telegram-bot",
+  "version": "1.0.0",
+  "description": "All in crypto ($AIC) Telegram bot \u2014 Binance Agentic Wallet mint, sell and reward (Bengali UI)",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "check": "node src/check.js",
+    "test": "node --test test/*.test.js",
+    "stop": "node src/stop.js"
+  },
+  "keywords": [],
+  "license": "ISC",
+  "dependencies": {
+    "@binance/agentic-wallet": "^1.13.1",
+    "dotenv": "^18.0.10",
+    "ethers": "^6.17.0",
+    "grammy": "^1.48.0",
+    "qrcode": "^1.5.4"
+  }
+}

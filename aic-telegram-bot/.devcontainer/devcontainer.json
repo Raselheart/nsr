@@ -1,0 +1,14 @@
+{
+  "name": "aic-telegram-bot",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "features": {},
+  "postCreateCommand": "npm install",
+  "customizations": {
+    "vscode": {
+      "extensions": ["dbaeumer.vscode-eslint"]
+    }
+  },
+  "remoteEnv": {
+    "NODE_ENV": "development"
+  }
+}
