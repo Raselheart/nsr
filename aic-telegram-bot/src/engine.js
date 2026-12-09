@@ -164,44 +164,62 @@ export class Engine {
           this.chain.balanceBnb(wallet),
         ]);
         job.estimate = serializeEstimate(est);
-        if (elig.paused) throw new Error(T.paused);
-        if (!elig.opened) throw new Error(T.poolNotOpen);
+        // Do not use opened() as a mint gate: it describes sale/pool state, while
+        // the contract's own mint eligibility is confirmed by the exact eth_call simulation below.
         if (!elig.hasAgent) throw new Error(T.noAgentId);
         if (elig.remaining < BigInt(this.cfg.project.sharesPerJob)) throw new Error(T.quotaFull);
         const refInfo = await this.chain.agentInfo(job.referrer).catch(() => ({ hasAgent: false }));
         if (!refInfo.hasAgent) throw new Error(T.referrerInvalid);
         const isRepeat = elig.paidOnce === true;
         job.kind = isRepeat ? 'repeat' : 'normal';
-        if (!this.cfg.dryRun && est.netUsd >= this.cfg.maxNetCostUsd) {
-          job.status = 'failed';
-          job.error = 'cost_too_high';
-          await this.logoutJobWallet(job);
-          await this.notify(job, T.costTooHigh(fmtUsd(est.netUsd), fmtUsd(this.cfg.maxNetCostUsd)), { buttons: ['tryAgain'] });
-          return;
-        }
-        const need = est.costBnb + ethers.parseEther(this.cfg.gasReserveBnb);
+        const userApprovedMax = BigInt(job.consentMaxCostWei || '0');
+        if (userApprovedMax <= 0n) throw new Error('এই কাজের জন্য অনুমোদিত সর্বোচ্চ BNB value সংরক্ষিত নেই; নতুন করে /start করুন।');
+        if (est.costBnb > userApprovedMax) throw new Error('বর্তমান Mint quote ব্যবহারকারীর সম্মত সর্বোচ্চ BNB value ছাড়িয়ে গেছে; নতুন quote ও consent নিতে /start করুন।');
+        // Match the successful reference transaction: msg.value == maxCost ==
+        // the freshly-read costOf(shares). The user's approved ceiling is a
+        // separate guard; do not send the unused 2% headroom as extra BNB.
+        const maxCost = est.costBnb;
+        const need = maxCost + ethers.parseEther(this.cfg.gasReserveBnb);
         if (balance < need) throw new Error(T.insufficientBnb(fmtBnb(need), fmtBnb(balance)));
 
         job.bnbBefore = balance.toString();
-        const maxCost = (est.costBnb * 102n) / 100n;
+        // Record the pre-mint token balance so fallback verification never sells pre-existing holdings.
+        job.tokenBalanceBeforeMint = (await this.chain.tokenBalance(wallet)).toString();
+        const mintParams = await this.chain.mintParameters({
+          shares: this.cfg.project.sharesPerJob,
+        });
         const mintTx = this.chain.buildMint({
-          shares: this.cfg.project.sharesPerJob, referrer: job.referrer, maxCost, value: maxCost,
+          shares: this.cfg.project.sharesPerJob, referrer: job.referrer, maxCost, value: maxCost, ...mintParams,
         });
         const mintRes = await this.sendTx(job, dir, wallet, mintTx, 'মিন্ট');
         if (mintRes.dryRun) {
-          job.mintedTokens = est.estTokens.toString();
+          job.mintedTokens = '0';
           job.mintTx = 'DRY_RUN';
           mintedOk = true;
+          job.status = 'completed';
+          job.payout = { ...(job.payout || {}), status: 'DRY_RUN' };
+          await this.logoutJobWallet(job);
+          this.db.saveSync();
+          await this.notify(job, `${T.dryRunNote}\nMint calldata simulation সফল হয়েছে। DRY_RUN-এ কোনো Mint, Sell বা Payout পাঠানো হয়নি।\n${T.walletDisconnected}`);
+          return;
         } else {
           job.mintTx = mintRes.txHash;
           mintedOk = true;
           const parsed = parseMintReceipt(mintRes.receipt, this.cfg.project);
           this.verifyMintParsed(job, parsed, wallet);
-          job.mintedTokens = (parsed.tokenReceived > 0n
-            ? parsed.tokenReceived : await this.chain.tokenBalance(wallet)).toString();
-          job.referral = parsed.rebate ? {
-            referrer: parsed.rebate.referrer, rebateWei: parsed.rebate.rebate.toString(),
-            rateBps: parsed.rebate.rateBps.toString(), owed: parsed.rebate.owed,
+          let received = parsed.tokenReceived;
+          if (received <= 0n) {
+            const before = BigInt(job.tokenBalanceBeforeMint || '0');
+            const after = await this.chain.tokenBalance(wallet);
+            received = after > before ? after - before : 0n;
+          }
+          if (received <= 0n) throw new Error('Minted ইভেন্ট বা balance delta থেকে নতুন Neiro টোকেন নিশ্চিত করা যায়নি; নিরাপত্তার জন্য Sell বন্ধ রাখা হয়েছে।');
+          job.mintedTokens = received.toString();
+          job.referral = parsed.referral ? {
+            referrer: parsed.referral.referrer,
+            referrerPaidWei: parsed.referral.referrerPaid.toString(),
+            marketingPaidWei: parsed.referral.marketingPaid.toString(),
+            quotaAdded: parsed.inviteQuota?.quotaAdded?.toString() || '0',
           } : null;
         }
         this.db.saveSync();
@@ -301,12 +319,9 @@ export class Engine {
     if (parsed.minted.minter.toLowerCase() !== wallet.toLowerCase()) throw new Error('মিন্টার ওয়ালেট মিলছে না');
     if (parsed.minted.shares !== BigInt(this.cfg.project.sharesPerJob)) throw new Error('মিন্ট শেয়ার সংখ্যা মিলছে না');
     if (job.kind !== 'repeat') {
-      if (!parsed.rebate) throw new Error('InviteRebate ইভেন্ট পাওয়া যায়নি — রেফারেল রিবেট হয়নি');
-      if (parsed.rebate.referrer.toLowerCase() !== String(job.referrer).toLowerCase()) {
-        throw new Error('InviteRebate রেফারার মিলছে না');
+      if (!parsed.referral || parsed.referral.referrer.toLowerCase() !== String(job.referrer).toLowerCase()) {
+        throw new Error('Minted ইভেন্টে Neiro referrer মিলছে না');
       }
-      // owed=true still proves the rebate was credited to the referrer
-      // (owedOf[referrer] += amount, claimable via claimOwed) — documented in README.
     }
   }
 

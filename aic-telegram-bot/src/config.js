@@ -5,20 +5,16 @@ import dotenv from 'dotenv';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// Fixed, on-chain-verified project constants (see README "যাচাই করা তথ্য").
-// Never guess these: they were read from Sourcify exact_match source + live RPC.
-// Defaults below are ONLY the current TEST project. Every value can be
-// changed in .env (see .env.example / README) without touching code.
-// tokenContract blank = read token() from the mint contract at runtime;
-// if set in .env it must match token() or the bot fails closed.
+// Neiro contract defaults are tied to the supplied successful transaction + ABI.
+// Runtime verification still checks token(), pair(), WBNB and the router before any job.
 export const PROJECT_DEFAULTS = {
-  name: 'All in crypto ($AIC)',
-  symbol: 'AIC',
-  website: 'https://allincrypto.ai',
+  name: 'Neiro Agent',
+  symbol: 'NEIRO',
+  website: 'https://neiroagent.meme',
   chainId: 56,
-  mintContract: '0x55E1501815127A199314B586e59239608Ce4C15C',
-  tokenContract: '',
-  router: '0x10ED43C718714eb63d5aA57B78B54704E256024E', // PancakeSwap V2 Router (verified)
+  mintContract: '0x028Eeea180c2Bc0174e3599D2E5f2532a49854C6',
+  tokenContract: '0xa3935c432f9Cc406535e429b14ee3dC425b4e6DD',
+  router: '0x10ED43C718714eb63d5aA57B78B54704E256024E', // PancakeSwap V2 Router
   wbnb: '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c',
   usdt: '0x55d398326f99059fF775485246999027B3197955',
   sharesPerJob: 10,
@@ -70,9 +66,9 @@ export function loadConfig(env = process.env, { envFile = path.join(ROOT, '.env'
       website: env.PROJECT_WEBSITE || PROJECT_DEFAULTS.website,
       chainId: Math.floor(num(env.CHAIN_ID, PROJECT_DEFAULTS.chainId)),
       mintContract: (env.MINT_CONTRACT_ADDRESS || PROJECT_DEFAULTS.mintContract).trim(),
-      tokenContract: (env.TOKEN_CONTRACT_ADDRESS || '').trim(),
+      tokenContract: (env.TOKEN_CONTRACT_ADDRESS || PROJECT_DEFAULTS.tokenContract).trim(),
       router: (env.PANCAKE_ROUTER_ADDRESS || PROJECT_DEFAULTS.router).trim(),
-      sharesPerJob: Math.max(1, Math.floor(num(env.SHARES_PER_JOB, PROJECT_DEFAULTS.sharesPerJob))),
+      sharesPerJob: Math.min(10, Math.max(1, Math.floor(num(env.SHARES_PER_JOB, PROJECT_DEFAULTS.sharesPerJob)))),
     },
   };
   if (cfg.payoutMode === 'manual') cfg.autoPayout = false;

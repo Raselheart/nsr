@@ -22,12 +22,12 @@ export const T = {
   noAgentId: 'আপনার ওয়ালেটে .ai Agent ID পাওয়া যায়নি। Binance অ্যাপ থেকে Agent ID নিয়ে তারপর আবার চেষ্টা করুন।',
   devModeOff: 'আপনার ওয়ালেটে Developer Mode চালু নেই। Binance অ্যাপে Developer Mode চালু করে আবার চেষ্টা করুন।',
   paused: 'প্রজেক্টের মিন্ট এখন বন্ধ (paused) আছে। পরে আবার চেষ্টা করুন।',
-  poolNotOpen: 'প্রজেক্টের পুল এখনো খোলেনি, তাই রেফারেল রিবেট পাওয়া যাবে না। পরে আবার চেষ্টা করুন।',
+  poolNotOpen: 'প্রজেক্টের pool/trading এখনো open হয়নি।',
   quotaFull: 'আপনার Agent ID-এর মিন্ট কোটা শেষ হয়ে গেছে, তাই আর মিন্ট করা যাবে না।',
   alreadyMintedNoQuota: 'আপনি আগেই মিন্ট করেছেন এবং বাকি কোটা ১০ শেয়ারের কম, তাই আবার মিন্ট করা যাবে না।',
   insufficientBnb: (need, have) => `ওয়ালেটে যথেষ্ট BNB নেই।\nপ্রয়োজন (মিন্ট খরচ + গ্যাস রিজার্ভ): ${need} BNB\nআছে: ${have} BNB\n\nBNB যোগ করে আবার চেষ্টা করুন।`,
   walletBusy: 'এই ওয়ালেটটি অন্য একটি চলমান কাজে ব্যবহৃত হচ্ছে। সেটি শেষ হলে আবার চেষ্টা করুন।',
-  referrerInvalid: 'রেফারার ঠিকানা ঠিক নয়। REFERRER_ADDRESS হতে হবে আপনার Binance Agentic Wallet-এর BSC ঠিকানা, যার .ai Agent ID আছে এবং Developer Mode চালু — Binance এক্সচেঞ্জ/স্পট ডিপোজিট ঠিকানা দিলে InviteRebate পাওয়া যাবে না। সবচেয়ে সহজ: অ্যাডমিন /ownerwallet দিয়ে QR লগইন করলে ঠিকানাটি নিজে থেকেই সেট হবে।',
+  referrerInvalid: 'রেফারার ঠিকানা ঠিক নয়। REFERRER_ADDRESS হতে হবে Binance Agentic Wallet-এর BSC ঠিকানা, যার .ai Agent ID রেজিস্ট্রি-তে আছে — Binance এক্সচেঞ্জ/স্পট ডিপোজিট ঠিকানা দিলে Neiro-তে referrer হিসেবে গ্রহণ করা হবে না। সবচেয়ে সহজ: অ্যাডমিন /ownerwallet দিয়ে QR লগইন করলে ঠিকানাটি নিজে থেকেই সেট হবে।',
   costTooHigh: (cost, limit) =>
     `আনুমানিক নেট খরচ $${cost} — এটি সর্বোচ্চ সীমা $${limit}-এর সমান বা বেশি, তাই এখন কাজটি চালানো হবে না।\nদাম বদলালে খরচ কমতে পারে; কিছুক্ষণ পরে আবার চেষ্টা করুন।`,
   consentTitle: 'অনুমতি প্রয়োজন',
@@ -45,7 +45,7 @@ export const T = {
   sellRetryWrongWallet: 'এটি আগের কাজের ওয়ালেট নয়। ঠিক একই ওয়ালেট দিয়ে লগইন করুন।',
   jobFailed: (reason) => `দুঃখিত, কাজটি সম্পন্ন হয়নি।\nকারণ: ${reason}`,
   jobDone: (netUsd) => `✅ কাজ সম্পন্ন হয়েছে।\nআনুমানিক নেট খরচ: $${netUsd}`,
-  repeatDone: '✅ আবার মিন্ট (repeat mint) সম্পন্ন হয়েছে। এই কাজে কোনো পুরস্কার নেই, কারণ রেফারেল রিবেট শুধু প্রথম পেইড মিন্টেই পাওয়া যায়।',
+  repeatDone: '✅ আবার মিন্ট (repeat mint) সম্পন্ন হয়েছে। এই কাজে কোনো পুরস্কার নেই, কারণ Neiro-এর referral সুবিধা প্রথম paid mint-এর নিয়ম অনুযায়ী নির্ধারিত হয়।',
   hold: 'আপনার কাজ শেষ হয়েছে, তবে চূড়ান্ত নেট খরচ সীমার বেশি হওয়ায় পেমেন্টটি অ্যাডমিনের পর্যালোচনার জন্য রাখা হয়েছে (HOLD)। অ্যাডমিন সিদ্ধান্ত নিলে জানানো হবে।',
   askPayoutAddress:
     'কোন ওয়ালেট ঠিকানায় পেমেন্ট পাঠাবো?\n\nBEP-20 (BNB Smart Chain) ঠিকানাটি পাঠান, অথবা “এড়িয়ে যান” চাপ দিলে আপনার Agent ওয়ালেটেই পাঠানো হবে।',
@@ -54,7 +54,7 @@ export const T = {
   payoutPending: 'আপনার পুরস্কারের পেমেন্ট প্রক্রিয়াধীন আছে। সম্পন্ন হলে জানানো হবে।',
   payoutUnknown: 'পেমেন্টের ফলাফল নিশ্চিত করা যায়নি, তাই স্বয়ংক্রিয়ভাবে আবার পাঠানো হবে না। অ্যাডমিন যাচাই করে জানাবেন।',
   walletDisconnected: '🔌 আপনার ওয়ালেট এই বোট থেকে বিচ্ছিন্ন (লগআউট) করা হয়েছে।',
-  dryRunNote: '🧪 DRY_RUN চালু আছে: কোনো আসল লেনদেন পাঠানো হবে না, শুধু প্রিভিউ হবে।',
+  dryRunNote: '🧪 DRY_RUN চালু আছে: কোনো আসল লেনদেন পাঠানো হবে না; শুধু Mint calldata simulation ও Wallet Preview হবে।',
   adminOnly: 'এই কমান্ড শুধু অ্যাডমিনের জন্য।',
   adminWelcome: '✅ অ্যাডমিন হিসেবে লগইন হয়েছে। নিচের “অ্যাডমিন প্যানেল” বোতাম বা /panel ব্যবহার করুন।',
   ownerLogin:
@@ -62,10 +62,12 @@ export const T = {
   unknownCommand: 'বুঝতে পারিনি। শুরু করতে /start দিন।',
 };
 
-export function consentText({ estimatedCostUsd, rewardUsd, project, mintContract, tokenContract, wallet, shares, repeat }) {
+export function consentText({ estimatedCostUsd, maxMintBnb, rewardUsd, project, mintContract, tokenContract, wallet, shares, repeat }) {
   return [
-    `*আনুমানিক খরচ: $${estimatedCostUsd}*`,
+    `*Mint-এর আনুমানিক মোট খরচ: $${estimatedCostUsd}*`,
     `*পুরস্কার: $${rewardUsd}*`,
+    maxMintBnb ? `সর্বোচ্চ Mint transaction value: ${maxMintBnb} BNB` : '',
+    'Mint argument minTokens=0 (reference successful TX-এর মতো); Contract token output-এর ন্যূনতম সীমা enforce করবে না।',
     '',
     repeat ? '⚠️ এটি *আবার মিন্ট (repeat mint)* — এই কাজে *কোনো পুরস্কার নেই*।' : '',
     `প্রজেক্ট: ${project}`,
@@ -75,10 +77,10 @@ export function consentText({ estimatedCostUsd, rewardUsd, project, mintContract
     '',
     'যা যা হবে:',
     `১) ${shares} শেয়ার মিন্ট করা হবে (রেফারারসহ)।`,
-    '২) মিন্ট করা টোকেন PancakeSwap-এ বিক্রি করে BNB ফেরত আনা হবে।',
+    '২) Mint সফল হলে receipt থেকে নতুন পাওয়া টোকেনের পরিমাণ যাচাই করে PancakeSwap-এ বিক্রির চেষ্টা হবে। Pool/liquidity প্রস্তুত না থাকলে Sell ব্যর্থ হতে পারে; Mint করা টোকেন ওয়ালেটে থাকবে।',
     '৩) কাজ শেষে আপনার ওয়ালেট লগআউট করা হবে।',
     repeat ? '৪) repeat mint-এ পুরস্কার দেওয়া হবে না।' : '৪) সফল হলে পুরস্কার পাঠানো হবে।',
     '',
-    'আনুমানিক খরচ বাজারদরের কারণে বদলাতে পারে। সম্মত হলে নিচের বোতামে চাপ দিন।',
+    'আসল Mint পাঠানোর আগে একই calldata eth_call simulate ও Binance Wallet Preview করা হবে। Mint খরচ costOf(shares) থেকে নেওয়া; consent-এর সর্বোচ্চ BNB ceiling-এ ২% headroom যোগ করা হয়েছে; Mint call-এ fresh exact cost পাঠানো হবে। অনুমতি দেওয়ার আগে Contract, shares ও সর্বোচ্চ BNB value যাচাই করুন। minTokens=0 হওয়ায় token output-এর ন্যূনতম সুরক্ষা নেই।',
   ].filter((l) => l !== '').join('\n');
 }

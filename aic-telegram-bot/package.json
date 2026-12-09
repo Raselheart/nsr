@@ -1,7 +1,7 @@
 {
   "name": "aic-telegram-bot",
   "version": "1.0.0",
-  "description": "All in crypto ($AIC) Telegram bot \u2014 Binance Agentic Wallet mint, sell and reward (Bengali UI)",
+  "description": "Neiro Agent Telegram bot \u2014 Binance Agentic Wallet mint, sell and reward (Bengali UI)",
   "type": "module",
   "main": "src/index.js",
   "engines": {

@@ -43,11 +43,11 @@ function mintReceipt(cfg, { owed = false, hash = '0x' + 'a'.repeat(64) } = {}) {
     },
     {
       address: cfg.project.mintContract,
-      ...mintIface.encodeEventLog('InviteRebate', [REF, 999n, agentId, 1n, 43600000000000000n, 200n, 872000000000000n, owed]),
+      ...mintIface.encodeEventLog('InviteQuota', [REF, USER, 2n, 12n]),
     },
     {
       address: cfg.project.mintContract,
-      ...mintIface.encodeEventLog('Minted', [USER, agentId, 1n, 10n, 43600000000000000n]),
+      ...mintIface.encodeEventLog('Minted', [USER, agentId, 1n, 10n, 43600000000000000n, REF, 872000000000000n, 218000000000000n]),
     },
   ];
   return { status: 1, hash, logs };
@@ -82,19 +82,20 @@ class FakeBaw {
   async txHistory() { return []; }
 }
 
-function makeChain(cfg, { netUsd = 0.5, paidOnce = false, balanceAfter = null } = {}) {
+function makeChain(cfg, { netUsd = 0.5, paidOnce = false, balanceAfter = null, costBnb = null } = {}) {
   const chain = new Chain(cfg, null);
-  cfg.project.tokenContract = '0xfF0628D5E18C76c0deE4446411117F23AA2F6c1f';
+  cfg.project.tokenContract = '0xa3935c432f9Cc406535e429b14ee3dC425b4e6DD';
   let balanceCalls = 0;
   chain.verifyContracts = async () => ({ token: cfg.project.tokenContract });
   chain.eligibility = async () => ({
-    paused: false, opened: true, hasAgent: true, handle: 'user.ai',
+    opened: true, hasAgent: true, handle: 'user.ai',
     agentId: 12345n, minted: paidOnce ? 10n : 0n, quota: 20n,
     paidOnce, remaining: 10n,
   });
   chain.agentInfo = async () => ({ hasAgent: true, handle: 'ref.ai', agentId: 999n });
+  chain.mintParameters = async () => ({ expectedStart: 1n, minTokens: 0n, deadline: 2000000000n });
   chain.estimate = async () => ({
-    costBnb: ethers.parseEther('0.0436'), estTokens: 1000n,
+    costBnb: costBnb ?? ethers.parseEther('0.0436'), estTokens: 1000n,
     sellBnb: ethers.parseEther('0.042'), netBnb: ethers.parseEther('0.0016'),
     bnbPriceUsd: 450, netUsd, costUsd: 19.62,
   });
@@ -118,6 +119,7 @@ function makeJob(db, cfg, extra = {}) {
     id: db.nextId('job'), userId: 42, chatId: 42, createdAt: Date.now(),
     status: 'queued', kind: 'normal', mode: 'normal',
     walletAddress: USER, referrer: REF, payout: { status: 'NONE' }, logs: [],
+    consentMaxCostWei: ((ethers.parseEther('0.0436') * 102n) / 100n).toString(),
     ...extra,
   };
   db.putJob(job); db.saveSync();
@@ -140,7 +142,10 @@ test('config: project addresses changeable via env, token blank allowed', () => 
     TOKEN_CONTRACT_ADDRESS: '', SHARES_PER_JOB: '10', PROJECT_NAME: 'Test ($TST)',
   }, { envFile: '/nonexistent/.env' });
   assert.equal(cfg.project.mintContract, '0x3333333333333333333333333333333333333333');
-  assert.equal(cfg.project.tokenContract, '');
+  assert.equal(cfg.project.tokenContract, '0xa3935c432f9Cc406535e429b14ee3dC425b4e6DD');
+  const defaults = loadConfig({}, { envFile: '/nonexistent/.env' });
+  assert.equal(defaults.project.mintContract, '0x028Eeea180c2Bc0174e3599D2E5f2532a49854C6');
+  assert.equal(cfg.project.sharesPerJob, 10);
   assert.equal(cfg.dryRun, true);
 });
 
@@ -154,9 +159,10 @@ test('validateAddress: checksum enforced, zero refused', () => {
 
 test('guardTx + checkPreview fail closed on mismatch/risk', () => {
   const cfg = makeCfg(tmp());
-  cfg.project.tokenContract = '0xfF0628D5E18C76c0deE4446411117F23AA2F6c1f';
+  cfg.project.tokenContract = '0xa3935c432f9Cc406535e429b14ee3dC425b4e6DD';
   const chain = new Chain(cfg, null);
-  const tx = chain.buildMint({ shares: 10, referrer: REF, maxCost: 100n, value: 100n });
+  const tx = chain.buildMint({ shares: 10, referrer: REF, maxCost: 100n, value: 100n, expectedStart: 55617n, minTokens: 0n, deadline: 2000000000n });
+  assert.equal(mintIface.getFunction('mint').selector, '0xb2aed6f9');
   assert.equal(guardTx(tx, tx, cfg.project), true);
   const bad = { ...tx, to: REF };
   assert.throws(() => guardTx(bad, tx, cfg.project));
@@ -166,13 +172,14 @@ test('guardTx + checkPreview fail closed on mismatch/risk', () => {
   assert.throws(() => checkPreview({ simulation: false, requestId: 'r1' }, tx, USER));
 });
 
-test('parseMintReceipt: owed=true still proves rebate to referrer', () => {
+test('parseMintReceipt: Neiro Minted event proves referrer and payment', () => {
   const cfg = makeCfg(tmp());
-  cfg.project.tokenContract = '0xfF0628D5E18C76c0deE4446411117F23AA2F6c1f';
+  cfg.project.tokenContract = '0xa3935c432f9Cc406535e429b14ee3dC425b4e6DD';
   const parsed = parseMintReceipt(mintReceipt(cfg, { owed: true }), cfg.project);
   assert.equal(parsed.minted.minter, USER);
-  assert.equal(parsed.rebate.referrer, REF);
-  assert.equal(parsed.rebate.owed, true);
+  assert.equal(parsed.referral.referrer, REF);
+  assert.equal(parsed.referral.referrerPaid, 872000000000000n);
+  assert.equal(parsed.inviteQuota.quotaAdded, 2n);
   assert.equal(parsed.tokenReceived, 1000n);
 });
 
@@ -235,15 +242,30 @@ test('engine: normal flow mint->approve->sell->payout, double payout blocked', a
   assert.ok(messages.some((m) => /কোন ওয়ালেট ঠিকানায়/.test(m)));
 });
 
-test('engine: cost gate blocks job before mint', async () => {
+
+test('engine: refreshed mint quote cannot exceed the user-approved max BNB', async () => {
   const dir = tmp(); const cfg = makeCfg(dir);
   const db = new Db(dir); db.load();
   const baw = new FakeBaw(cfg);
-  const engine = new Engine({ cfg, db, baw, chain: makeChain(cfg, { netUsd: 1.5 }), notify: async () => {} });
+  const higherCost = ethers.parseEther('0.05');
+  const engine = new Engine({ cfg, db, baw, chain: makeChain(cfg, { costBnb: higherCost }), notify: async () => {} });
   const job = makeJob(db, cfg);
   await engine.runJob(job);
   assert.equal(job.status, 'failed');
+  assert.match(job.error, /সম্মত সর্বোচ্চ BNB value/);
   assert.equal(baw.calls.length, 0);
+});
+
+test('engine: realized net cost over cap holds payout after mint and sell', async () => {
+  const dir = tmp(); const cfg = makeCfg(dir);
+  const db = new Db(dir); db.load();
+  const baw = new FakeBaw(cfg);
+  const engine = new Engine({ cfg, db, baw, chain: makeChain(cfg, { balanceAfter: ethers.parseEther('0.99') }), notify: async () => {} });
+  const job = makeJob(db, cfg);
+  await engine.runJob(job);
+  assert.equal(job.status, 'hold');
+  assert.equal(job.payout.status, 'HOLD');
+  assert.ok(job.mintTx && job.sellTx);
 });
 
 test('engine: repeat mint gets no payout', async () => {

@@ -1,21 +1,27 @@
 import { ethers } from 'ethers';
 
+// Minimal ABI surface from the Neiro MintSale ABI supplied for this project.
+// The successful reference transaction uses mint() selector 0xb2aed6f9.
 export const MINT_ABI = [
   'function token() view returns (address)',
   'function pair() view returns (address)',
   'function wbnb() view returns (address)',
   'function registrar() view returns (address)',
-  'function paused() view returns (bool)',
   'function opened() view returns (bool)',
   'function totalMinted() view returns (uint256)',
-  'function costOf(uint256) view returns (uint256)',
-  'function quotaOf(uint256) view returns (uint256)',
-  'function mintedCount(uint256) view returns (uint256)',
-  'function paidOnce(uint256) view returns (bool)',
-  'function reserves() view returns (uint256,uint256)',
-  'function mintWithBnb(uint256 shares,address referrer,uint256 maxCost) payable',
-  'event Minted(address indexed minter,uint256 indexed agentTokenId,uint256 firstSerial,uint256 shares,uint256 paid)',
-  'event InviteRebate(address indexed referrer,uint256 indexed referrerId,uint256 indexed inviteeId,uint256 day,uint256 paid,uint256 rateBps,uint256 rebate,bool owed)',
+  'function totalPaid() view returns (uint256)',
+  'function MAX_PER_TX() view returns (uint256)',
+  'function TOTAL_SHARES() view returns (uint256)',
+  'function MAX_SUPPLY() view returns (uint256)',
+  'function costOf(uint256 shares) view returns (uint256)',
+  'function quotaOf(uint256 agentTokenId) view returns (uint256)',
+  'function mintedCount(uint256 agentTokenId) view returns (uint256)',
+  'function paidOnce(address wallet) view returns (bool)',
+  'function reserves() view returns (uint256 rBnb,uint256 rToken)',
+  'function mint(uint256 shares,address referrer,uint256 maxCost,uint256 expectedStart,uint256 minTokens,uint256 deadline) payable',
+  'function mintWithBnb(uint256 shares,address referrer,uint256 maxCost,uint256 expectedStart,uint256 minTokens,uint256 deadline) payable',
+  'event Minted(address indexed minter,uint256 indexed agentTokenId,uint256 firstSerial,uint256 shares,uint256 paid,address indexed referrer,uint256 referrerPaid,uint256 marketingPaid)',
+  'event InviteQuota(address indexed referrer,address indexed invitee,uint256 quotaAdded,uint256 totalQuota)',
 ];
 export const TOKEN_ABI = [
   'function name() view returns (string)',
@@ -24,7 +30,6 @@ export const TOKEN_ABI = [
   'function balanceOf(address) view returns (uint256)',
   'function allowance(address,address) view returns (uint256)',
   'function approve(address spender,uint256 amount) returns (bool)',
-  'function tradingEnabled() view returns (bool)',
   'event Transfer(address indexed from,address indexed to,uint256 value)',
 ];
 export const ROUTER_ABI = [
@@ -32,6 +37,12 @@ export const ROUTER_ABI = [
   'function WETH() view returns (address)',
   'function getAmountsOut(uint256,address[]) view returns (uint256[])',
   'function swapExactTokensForETHSupportingFeeOnTransferTokens(uint256 amountIn,uint256 amountOutMin,address[] path,address to,uint256 deadline)',
+];
+export const PAIR_ABI = [
+  'function factory() view returns (address)',
+  'function token0() view returns (address)',
+  'function token1() view returns (address)',
+  'function getReserves() view returns (uint112,uint112,uint32)',
 ];
 export const REGISTRAR_ABI = [
   'function handleOf(address) view returns (string)',
@@ -57,41 +68,56 @@ export class Chain {
     this.mint = new ethers.Contract(this.p.mintContract, MINT_ABI, this.provider);
     this.token = new ethers.Contract(this.p.tokenContract || this.p.mintContract, TOKEN_ABI, this.provider);
     this.router = new ethers.Contract(this.p.router, ROUTER_ABI, this.provider);
-    this.registrar = null; // set from mint.registrar() in verifyContracts()
+    this.registrar = null;
+    this.pair = null;
     this._verified = null;
   }
 
-  /** Verify the live contracts still match the Sourcify-verified expectations. */
+  /** Fail-closed verification of Neiro MintSale, token, pair and Pancake router. */
   async verifyContracts() {
     if (this._verified) return this._verified;
-    const [token, pair, wbnb, registrar, factory, routerWeth, mintCode, routerCode] = await Promise.all([
+    const [token, pair, wbnb, registrar, maxPerTx, factory, routerWeth, mintCode, tokenCode, routerCode] = await Promise.all([
       this.mint.token(), this.mint.pair(), this.mint.wbnb(), this.mint.registrar(),
-      this.router.factory(), this.router.WETH(),
-      this.provider.getCode(this.p.mintContract), this.provider.getCode(this.p.router),
+      this.mint.MAX_PER_TX(), this.router.factory(), this.router.WETH(),
+      this.provider.getCode(this.p.mintContract),
+      this.provider.getCode(this.p.tokenContract || this.p.mintContract),
+      this.provider.getCode(this.p.router),
     ]);
-    const eq = (a, b) => a.toLowerCase() === b.toLowerCase();
+    const pairCode = await this.provider.getCode(pair);
+    const pairContract = new ethers.Contract(pair, PAIR_ABI, this.provider);
+    const [pairFactory, token0, token1] = await Promise.all([
+      pairContract.factory(), pairContract.token0(), pairContract.token1(),
+    ]);
+    const eq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+    const pairHasExpectedAssets = (eq(token0, token) && eq(token1, wbnb))
+      || (eq(token0, wbnb) && eq(token1, token));
     const checks = {
       mintHasCode: mintCode !== '0x',
+      tokenHasCode: tokenCode !== '0x',
+      pairHasCode: pairCode !== '0x',
       routerHasCode: routerCode !== '0x',
       tokenPresent: token !== ethers.ZeroAddress,
-      // If TOKEN_CONTRACT_ADDRESS is set in .env it MUST match token().
       tokenMatchesEnv: !this.p.tokenContract || eq(token, this.p.tokenContract),
       pairPresent: pair !== ethers.ZeroAddress,
       registrarPresent: registrar !== ethers.ZeroAddress,
       routerWethMatchesWbnb: eq(routerWeth, wbnb),
       routerFactoryPresent: factory !== ethers.ZeroAddress,
+      pairAssetsMatch: pairHasExpectedAssets,
+      pairFactoryMatchesRouter: eq(pairFactory, factory),
+      contractAllowsTenShares: BigInt(maxPerTx) >= 10n,
     };
     if (!Object.values(checks).every(Boolean)) {
-      throw new Error(`কন্ট্রাক্ট যাচাই ব্যর্থ: ${JSON.stringify(checks)} — .env-এর ঠিকানা যাচাই করুন (npm run check)।`);
+      throw new Error(`কন্ট্রাক্ট যাচাই ব্যর্থ: ${JSON.stringify(checks)} — .env-এর Neiro ঠিকানা ও Pancake router যাচাই করুন।`);
     }
-    // Adopt on-chain values (allows changing project via .env only).
     this.p.tokenContract = token;
     this.p.pairContract = pair;
     this.p.wbnb = wbnb;
     this.p.registrar = registrar;
+    this.p.maxPerTx = Number(maxPerTx);
     this.token = new ethers.Contract(token, TOKEN_ABI, this.provider);
+    this.pair = pairContract;
     this.registrar = new ethers.Contract(registrar, REGISTRAR_ABI, this.provider);
-    this._verified = { token, pair, wbnb, registrar, factory, checks };
+    this._verified = { token, pair, wbnb, registrar, factory, maxPerTx, checks };
     return this._verified;
   }
 
@@ -110,13 +136,14 @@ export class Chain {
   }
 
   async eligibility(address) {
-    const [paused, opened, info] = await Promise.all([
-      this.mint.paused(), this.mint.opened(), this.agentInfo(address),
+    const [opened, info] = await Promise.all([
+      this.mint.opened(), this.agentInfo(address),
     ]);
-    const out = { paused, opened, ...info, minted: null, quota: null, paidOnce: null, remaining: null };
+    const out = { opened, ...info, minted: null, quota: null, paidOnce: null, remaining: null };
     if (info.hasAgent) {
+      // Neiro's paidOnce mapping is keyed by wallet address, not Agent token ID.
       const [minted, quota, paidOnce] = await Promise.all([
-        this.mint.mintedCount(info.agentId), this.mint.quotaOf(info.agentId), this.mint.paidOnce(info.agentId),
+        this.mint.mintedCount(info.agentId), this.mint.quotaOf(info.agentId), this.mint.paidOnce(address),
       ]);
       out.minted = minted; out.quota = quota; out.paidOnce = paidOnce;
       out.remaining = quota > minted ? quota - minted : 0n;
@@ -130,32 +157,43 @@ export class Chain {
   }
 
   /**
-   * Estimate net cost of mint+sell for `shares`.
-   * Minted token amount is estimated from pool reserves using the contract's
-   * own curve formula (userT = pay * t * 10000 / (u * 9900)); sell proceeds
-   * use PancakeSwap getAmountsOut on 98% of that (2% sell tax: 1% burn + 1% kept).
-   * This is an estimate only — the consent gate and the post-job HOLD check
-   * both also use real balances.
+   * costOf(shares) is the contract's authoritative live mint quote.
+   * Do not infer token output from LP reserves: minting is not a normal swap.
+   * The pre-mint USD figure is the gross mint cost, not net cost after a sale.
    */
   async estimate(shares = this.p.sharesPerJob) {
     await this.verifyContracts();
-    const [cost, reserves, price] = await Promise.all([
-      this.mint.costOf(shares), this.mint.reserves(), this.bnbPriceUsd(),
+    const [cost, price] = await Promise.all([
+      this.mint.costOf(shares), this.bnbPriceUsd(),
     ]);
-    const [rBnb, rToken] = reserves;
-    const estTokens = rBnb > 0n ? (cost * rToken * 10000n) / (rBnb * 9900n) : 0n;
-    const afterTax = (estTokens * 98n) / 100n;
-    let sellBnb = 0n;
-    if (afterTax > 0n) {
-      const out = await this.router.getAmountsOut(afterTax, [this.p.tokenContract, this.p.wbnb]);
-      sellBnb = out[1];
-    }
-    const netBnb = cost > sellBnb ? cost - sellBnb : 0n;
+    const costUsd = Number(ethers.formatEther(cost)) * price;
     return {
-      costBnb: cost, estTokens, sellBnb, netBnb,
+      costBnb: cost,
+      estTokens: 0n, // actual minted amount is read from the Minted receipt / Transfer log
+      sellBnb: 0n,   // sell proceeds cannot be quoted until actual minted tokens are known
+      netBnb: cost,  // conservative pre-sale gross-cost ceiling, not a net-cost estimate
       bnbPriceUsd: price,
-      netUsd: Number(ethers.formatEther(netBnb)) * price,
-      costUsd: Number(ethers.formatEther(cost)) * price,
+      netUsd: costUsd,
+      costUsd,
+    };
+  }
+
+  /** Build transaction guards from current sale state. Match the successful reference TX's minTokens=0. */
+  async mintParameters({ shares, deadlineSeconds = 300 }) {
+    await this.verifyContracts();
+    const quantity = BigInt(shares);
+    const [maxPerTx, totalMinted] = await Promise.all([
+      this.mint.MAX_PER_TX(), this.mint.totalMinted(),
+    ]);
+    if (quantity < 1n || quantity > BigInt(maxPerTx) || quantity > 10n) {
+      throw new Error(`এক Transaction-এ ১ থেকে ${maxPerTx.toString()} Shares Mint করা যাবে (Bot limit ১০)।`);
+    }
+    return {
+      expectedStart: BigInt(totalMinted) + 1n,
+      // Reference successful transaction used zero. Do not invent a token quote
+      // from LP reserves; a wrong minTokens estimate can make a valid mint revert.
+      minTokens: 0n,
+      deadline: BigInt(Math.floor(Date.now() / 1000) + Math.max(60, Number(deadlineSeconds))),
     };
   }
 
@@ -173,17 +211,22 @@ export class Chain {
     }
   }
 
-  /** eth_call simulation; throws with reason on revert. */
   async simulate({ from, to, value, data }) {
     return this.provider.call({ from, to, value: BigInt(value), data });
   }
 
-  // ---- tx builders (pure; guards re-decode them before sending) ----------
-  buildMint({ shares, referrer, maxCost, value }) {
+  // The Neiro ABI exposes both mint() and mintWithBnb(); reference tx uses mint().
+  buildMint({ shares, referrer, maxCost, expectedStart, minTokens, deadline, value }) {
+    const args = {
+      shares: BigInt(shares), referrer: ethers.getAddress(referrer), maxCost: BigInt(maxCost),
+      expectedStart: BigInt(expectedStart), minTokens: BigInt(minTokens), deadline: BigInt(deadline),
+    };
     return {
       to: this.p.mintContract, value: BigInt(value),
-      data: mintIface.encodeFunctionData('mintWithBnb', [shares, referrer, maxCost]),
-      kind: 'mint', args: { shares: BigInt(shares), referrer, maxCost: BigInt(maxCost) },
+      data: mintIface.encodeFunctionData('mint', [
+        args.shares, args.referrer, args.maxCost, args.expectedStart, args.minTokens, args.deadline,
+      ]),
+      kind: 'mint', args,
     };
   }
   buildApprove({ amount }) {
@@ -215,10 +258,7 @@ export class Chain {
   }
 }
 
-/**
- * Decode-and-guard a built tx: exact to / selector / args / value.
- * Throws on ANY mismatch. This runs before simulation and baw preview.
- */
+/** Decode-and-guard a built tx: exact recipient, selector, args and value. */
 export function guardTx(tx, expected, project) {
   const eq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
   const fail = (m) => { throw new Error(`লেনদেন গার্ড ব্যর্থ: ${m}`); };
@@ -230,15 +270,18 @@ export function guardTx(tx, expected, project) {
     return true;
   }
   const iface = tx.kind === 'mint' ? mintIface : tx.kind === 'approve' ? tokenIface : routerIface;
-  const fnName = tx.kind === 'mint' ? 'mintWithBnb'
+  const fnName = tx.kind === 'mint' ? 'mint'
     : tx.kind === 'approve' ? 'approve' : 'swapExactTokensForETHSupportingFeeOnTransferTokens';
   const selector = iface.getFunction(fnName).selector;
   if (!tx.data.toLowerCase().startsWith(selector.toLowerCase())) fail(`selector ${tx.data.slice(0, 10)} != ${selector}`);
   const decoded = iface.decodeFunctionData(fnName, tx.data);
   if (tx.kind === 'mint') {
-    if (decoded[0] !== BigInt(expected.args.shares)) fail('shares মিলছে না');
+    const names = ['shares', 'maxCost', 'expectedStart', 'minTokens', 'deadline'];
+    const indexes = [0, 2, 3, 4, 5];
+    for (let i = 0; i < indexes.length; i++) {
+      if (decoded[indexes[i]] !== BigInt(expected.args[names[i]])) fail(`${names[i]} মিলছে না`);
+    }
     if (!eq(decoded[1], expected.args.referrer)) fail('referrer মিলছে না');
-    if (decoded[2] !== BigInt(expected.args.maxCost)) fail('maxCost মিলছে না');
     if (!eq(tx.to, project.mintContract)) fail('mint contract মিলছে না');
   } else if (tx.kind === 'approve') {
     if (!eq(decoded[0], project.router)) fail('approve spender router নয়');
@@ -255,46 +298,65 @@ export function guardTx(tx, expected, project) {
   return true;
 }
 
-/** Parse a mint receipt: Minted + InviteRebate + AIC Transfer to minter. */
+/** Parse Neiro's Minted event and the BEP-20 Transfer to the minter. */
 export function parseMintReceipt(receipt, project) {
-  let minted = null; let rebate = null; let tokenReceived = 0n;
+  let minted = null;
+  let inviteQuota = null;
+  let tokenReceived = 0n;
   for (const log of receipt.logs || []) {
     const addr = (log.address || '').toLowerCase();
-    try {
-      if (addr === project.mintContract.toLowerCase()) {
+    if (addr === project.mintContract.toLowerCase()) {
+      try {
         const parsed = mintIface.parseLog(log);
         if (parsed?.name === 'Minted') {
           minted = {
-            minter: parsed.args[0], agentTokenId: parsed.args[1],
-            firstSerial: parsed.args[2], shares: parsed.args[3], paid: parsed.args[4],
+            minter: parsed.args.minter,
+            agentTokenId: parsed.args.agentTokenId,
+            firstSerial: parsed.args.firstSerial,
+            shares: parsed.args.shares,
+            paid: parsed.args.paid,
+            referrer: parsed.args.referrer,
+            referrerPaid: parsed.args.referrerPaid,
+            marketingPaid: parsed.args.marketingPaid,
           };
-        } else if (parsed?.name === 'InviteRebate') {
-          rebate = {
-            referrer: parsed.args[0], referrerId: parsed.args[1], inviteeId: parsed.args[2],
-            day: parsed.args[3], paid: parsed.args[4], rateBps: parsed.args[5],
-            rebate: parsed.args[6], owed: parsed.args[7],
+        } else if (parsed?.name === 'InviteQuota') {
+          inviteQuota = {
+            referrer: parsed.args.referrer,
+            invitee: parsed.args.invitee,
+            quotaAdded: parsed.args.quotaAdded,
+            totalQuota: parsed.args.totalQuota,
           };
         }
-      } else if (addr === project.tokenContract.toLowerCase()) {
+      } catch { /* unrelated mint-contract log */ }
+    } else if (addr === project.tokenContract.toLowerCase()) {
+      try {
         const parsed = tokenIface.parseLog(log);
-        if (parsed?.name === 'Transfer' && minted
-          && parsed.args[1].toLowerCase() === minted.minter.toLowerCase()) {
-          tokenReceived += parsed.args[2];
+        if (parsed?.name === 'Transfer' && parsed.args.from === ethers.ZeroAddress) {
+          // Only count newly minted tokens transferred to the minter once known.
+          if (minted && parsed.args.to.toLowerCase() === minted.minter.toLowerCase()) {
+            tokenReceived += parsed.args.value;
+          }
         }
-      }
-    } catch { /* unrelated log */ }
+      } catch { /* unrelated token log */ }
+    }
   }
-  // Transfer logs may precede Minted in ordering checks above; second pass if needed.
+  // Transfer may appear before Minted in receipt log order; scan again if needed.
   if (minted && tokenReceived === 0n) {
     for (const log of receipt.logs || []) {
       if ((log.address || '').toLowerCase() !== project.tokenContract.toLowerCase()) continue;
       try {
         const parsed = tokenIface.parseLog(log);
-        if (parsed?.name === 'Transfer' && parsed.args[1].toLowerCase() === minted.minter.toLowerCase()) {
-          tokenReceived += parsed.args[2];
+        if (parsed?.name === 'Transfer' && parsed.args.from === ethers.ZeroAddress
+          && parsed.args.to.toLowerCase() === minted.minter.toLowerCase()) {
+          tokenReceived += parsed.args.value;
         }
       } catch { /* ignore */ }
     }
   }
-  return { minted, rebate, tokenReceived };
+  const referral = minted ? {
+    referrer: minted.referrer,
+    referrerPaid: minted.referrerPaid,
+    marketingPaid: minted.marketingPaid,
+  } : null;
+  return { minted, referral, inviteQuota, tokenReceived };
 }

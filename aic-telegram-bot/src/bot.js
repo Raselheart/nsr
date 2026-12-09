@@ -178,11 +178,11 @@ export function createBot({ cfg, db, baw, chain, engine }) {
       job.agentId = elig.agentId ? elig.agentId.toString() : null;
       if (!agent.claimed || !elig.hasAgent) return failAfterLogin(job, T.noAgentId);
       if (!settings.devMode.enabled) return failAfterLogin(job, T.devModeOff);
-      if (elig.paused) return failAfterLogin(job, T.paused);
-      if (!elig.opened) return failAfterLogin(job, T.poolNotOpen);
+      // opened() can describe public pool/trading state; do not assume it disables minting.
+      // The mint contract's own eth_call simulation in Engine is the final gate.
 
       if (job.mode !== 'sell_retry') {
-        // Referrer must own a .ai Agent ID or InviteRebate will not be paid.
+        // Neiro referral address must own a Binance .ai Agent ID.
         if (!job.referrer || !validateAddress(job.referrer).ok) return failAfterLogin(job, T.referrerInvalid);
         const refInfo = await chain.agentInfo(ethers.getAddress(job.referrer));
         if (!refInfo.hasAgent) return failAfterLogin(job, T.referrerInvalid);
@@ -203,22 +203,22 @@ export function createBot({ cfg, db, baw, chain, engine }) {
       const est = await chain.estimate(cfg.project.sharesPerJob);
       job.estimate = serializeEstimate(est);
       const balance = await chain.balanceBnb(wallet);
+      const consentMaxCost = (est.costBnb * 102n) / 100n;
       if (job.mode !== 'sell_retry') {
-        const need = est.costBnb + ethers.parseEther(cfg.gasReserveBnb);
+        const need = consentMaxCost + ethers.parseEther(cfg.gasReserveBnb);
         if (balance < need) return failAfterLogin(job, T.insufficientBnb(fmtBnb(need), fmtBnb(balance)));
-        if (!cfg.dryRun && est.netUsd >= cfg.maxNetCostUsd) {
-          job.status = 'failed'; job.error = 'cost_too_high';
-          await engine.logoutJobWallet(job).catch(() => {});
-          db.saveSync();
-          await send(job, T.costTooHigh(fmtUsd(est.netUsd), fmtUsd(cfg.maxNetCostUsd)), { buttons: ['tryAgain'] });
-          return;
-        }
       }
       job.status = 'consent_pending';
+      // Persist the exact BNB ceiling shown to the user. Engine refuses to mint
+      // later if the refreshed quote exceeds this approved ceiling.
+      job.consentMaxCostWei = consentMaxCost.toString();
+      job.consentQuotedCostWei = est.costBnb.toString();
+      job.consentQuotedAt = Date.now();
       job.consentExpiresAt = Date.now() + cfg.consentTimeoutMin * 60_000;
       db.saveSync();
       const text = consentText({
-        estimatedCostUsd: fmtUsd(est.netUsd),
+        estimatedCostUsd: fmtUsd(est.costUsd),
+        maxMintBnb: fmtBnb(consentMaxCost),
         rewardUsd: fmtUsd(job.kind === 'repeat' || job.mode === 'sell_retry' ? 0 : engine.rewardUsd()),
         project: `${cfg.project.name} — ${cfg.project.website}`,
         mintContract: cfg.project.mintContract,
